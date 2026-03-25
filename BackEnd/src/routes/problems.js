@@ -4,7 +4,9 @@ const router = express.Router();
 const mongoose = require("mongoose");
 const Problem = require("../models/problem");
 const Submission = require("../models/submission");
+const SolutionUnlock = require("../models/solutionUnlock");
 const { userAuth, adminAuth } = require("../middleware/adminAuth");
+const { generateGeminiProblemSolution } = require("../utils/geminiSolution");
 
 const CANONICAL_TAGS = [
   "Array",
@@ -681,8 +683,8 @@ router.get("/:id", userAuth, async (req, res) => {
         .json({ success: false, message: "Problem not found" });
     }
 
-    // Send problem data WITHOUT hidden testcases
-    const { hiddenTestcases, ...problemData } = problem.toObject();
+    // Send problem data WITHOUT hidden testcases or solution
+    const { hiddenTestcases, solution, ...problemData } = problem.toObject();
 
     res.json({
       success: true,
@@ -698,6 +700,188 @@ router.get("/:id", userAuth, async (req, res) => {
       });
     }
     res.status(500).json({ success: false, message: "Server error" });
+  }
+});
+
+function buildSolutionPreview(solution) {
+  const explanation = typeof solution?.explanation === "string" ? solution.explanation : "";
+  const code = solution?.code || {};
+
+  const previewExplanation = explanation
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 280);
+
+  const previewCode = {
+    python: String(code?.python || "").split("\n").slice(0, 10).join("\n"),
+    java: String(code?.java || "").split("\n").slice(0, 10).join("\n"),
+    cpp: String(code?.cpp || "").split("\n").slice(0, 10).join("\n"),
+  };
+
+  return { explanation: previewExplanation, code: previewCode };
+}
+
+// GET /problems/:id/solution
+// Returns the solution only if the user has an Accepted submission for this problem
+// OR they have revealed it (SolutionUnlock exists).
+router.get("/:id/solution", userAuth, async (req, res) => {
+  try {
+    const problemId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(problemId)) {
+      return res.status(400).json({ success: false, message: "Invalid problem id" });
+    }
+
+    const problem = await Problem.findById(problemId)
+      .select("solution title description constraints sampleTestcases difficulty timeLimit")
+      .lean();
+    if (!problem) {
+      return res.status(404).json({ success: false, message: "Problem not found" });
+    }
+
+    const [hasAccepted, unlock] = await Promise.all([
+      Submission.exists({ userId: req.user._id, problemId, verdict: "Accepted" }),
+      SolutionUnlock.findOne({ userId: req.user._id, problemId }).select("_id").lean(),
+    ]);
+
+    const unlocked = Boolean(hasAccepted || unlock);
+    if (!unlocked) {
+      const solution = problem?.solution;
+      return res.status(403).json({
+        success: false,
+        locked: true,
+        message: "The solution is locked. Submit an Accepted solution to unlock, or reveal it for 50 points.",
+        preview: solution ? buildSolutionPreview(solution) : { explanation: "Locked", code: { python: "", java: "", cpp: "" } },
+      });
+    }
+
+    const solution = problem?.solution;
+    if (solution && (solution.explanation || solution?.code)) {
+      return res.json({ success: true, locked: false, data: solution });
+    }
+
+    // No stored solution yet: generate one on-demand via Gemini for unlocked users.
+    const generated = await generateGeminiProblemSolution(problem);
+    return res.json({ success: true, locked: false, generated: true, data: generated });
+  } catch (error) {
+    console.error("Error fetching solution:", error);
+    if (error?.code === "MISSING_GEMINI_KEY") {
+      return res.status(500).json({ success: false, message: "GEMINI_API_KEY is not set on the server" });
+    }
+    if (error?.code === "GEMINI_INVALID_JSON") {
+      return res.status(502).json({ success: false, message: "Gemini returned invalid JSON" });
+    }
+    if (error?.code === "GEMINI_BAD_SCHEMA") {
+      return res.status(502).json({ success: false, message: "Gemini returned an unexpected schema" });
+    }
+    return res.status(500).json({ success: false, message: "Server error" });
+  }
+});
+
+// POST /problems/:id/solution/reveal
+// Alternative unlock: consumes 50 arenaPoints (once per problem).
+router.post("/:id/solution/reveal", userAuth, async (req, res) => {
+  try {
+    const problemId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(problemId)) {
+      return res.status(400).json({ success: false, message: "Invalid problem id" });
+    }
+
+    const problem = await Problem.findById(problemId)
+      .select("solution title description constraints sampleTestcases difficulty timeLimit")
+      .lean();
+    if (!problem) {
+      return res.status(404).json({ success: false, message: "Problem not found" });
+    }
+
+    let solution = problem?.solution;
+
+    const hasAccepted = await Submission.exists({
+      userId: req.user._id,
+      problemId,
+      verdict: "Accepted",
+    });
+    if (hasAccepted) {
+      if (!solution || (!solution.explanation && !solution?.code)) {
+        solution = await generateGeminiProblemSolution(problem);
+      }
+      return res.json({
+        success: true,
+        unlockedBy: "accepted",
+        pointsBalance: req.user?.arenaPoints ?? 0,
+        data: solution,
+      });
+    }
+
+    const existing = await SolutionUnlock.findOne({ userId: req.user._id, problemId })
+      .select("_id")
+      .lean();
+    if (existing) {
+      if (!solution || (!solution.explanation && !solution?.code)) {
+        solution = await generateGeminiProblemSolution(problem);
+      }
+      return res.json({
+        success: true,
+        unlockedBy: "reveal",
+        pointsBalance: req.user?.arenaPoints ?? 0,
+        data: solution,
+      });
+    }
+
+    const cost = 50;
+    const current = Number(req.user?.arenaPoints || 0);
+    if (current < cost) {
+      return res.status(402).json({
+        success: false,
+        message: `Not enough points. Need ${cost} points to reveal this solution.`,
+        pointsBalance: current,
+        cost,
+      });
+    }
+
+    req.user.arenaPoints = Math.max(0, current - cost);
+    await Promise.all([
+      req.user.save(),
+      SolutionUnlock.create({ userId: req.user._id, problemId, costPoints: cost }),
+    ]);
+
+    if (!solution || (!solution.explanation && !solution?.code)) {
+      solution = await generateGeminiProblemSolution(problem);
+    }
+
+    return res.json({
+      success: true,
+      unlockedBy: "reveal",
+      pointsBalance: req.user.arenaPoints,
+      data: solution,
+    });
+  } catch (error) {
+    // Handle unique index race gracefully
+    if (error?.code === 11000) {
+      try {
+        const problemId = req.params.id;
+        const problem = await Problem.findById(problemId).select("solution").lean();
+        return res.json({
+          success: true,
+          unlockedBy: "reveal",
+          pointsBalance: req.user?.arenaPoints ?? 0,
+          data: problem?.solution || null,
+        });
+      } catch {
+        // fall through
+      }
+    }
+
+    console.error("Error revealing solution:", error);
+    if (error?.code === "MISSING_GEMINI_KEY") {
+      return res.status(500).json({ success: false, message: "GEMINI_API_KEY is not set on the server" });
+    }
+    if (error?.code === "GEMINI_INVALID_JSON") {
+      return res.status(502).json({ success: false, message: "Gemini returned invalid JSON" });
+    }
+    if (error?.code === "GEMINI_BAD_SCHEMA") {
+      return res.status(502).json({ success: false, message: "Gemini returned an unexpected schema" });
+    }
+    return res.status(500).json({ success: false, message: "Server error" });
   }
 });
 

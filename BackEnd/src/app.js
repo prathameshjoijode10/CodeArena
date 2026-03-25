@@ -49,6 +49,7 @@ const chatRouter = require("./routes/chat");
 const codeAnalyzeRouter = require("./routes/codeAnalyze");
 const submitRouter = require("./routes/submit");
 const usersRouter = require("./routes/users");
+const discussionsRouter = require("./routes/discussions");
 
 app.use("/", authRouter);
 app.use("/code", runRouter);
@@ -58,6 +59,7 @@ app.use("/problems", problemsRouter);
 app.use("/contests", contestsRouter);
 app.use("/api/chat", chatRouter);
 app.use("/api/code", codeAnalyzeRouter);
+app.use("/discussions", discussionsRouter);
 
 // ==========================================
 // 🚨 TRAP 2: THE GLOBAL ERROR CATCHER

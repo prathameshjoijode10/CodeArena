@@ -11,6 +11,22 @@ const testcaseSchema = new mongoose.Schema({
   },
 });
 
+const solutionSchema = new mongoose.Schema(
+  {
+    explanation: {
+      // Markdown
+      type: String,
+      default: "",
+    },
+    code: {
+      python: { type: String, default: "" },
+      java: { type: String, default: "" },
+      cpp: { type: String, default: "" },
+    },
+  },
+  { _id: false },
+);
+
 const problemSchema = new mongoose.Schema(
   {
     title: {
@@ -52,6 +68,11 @@ const problemSchema = new mongoose.Schema(
     timeLimit: {
       type: Number,
       default: 2, // seconds
+    },
+
+    solution: {
+      type: solutionSchema,
+      default: null,
     },
   },
   { timestamps: true },

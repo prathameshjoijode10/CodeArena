@@ -401,10 +401,14 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useParams, useNavigate, Link, useLocation } from "react-router-dom";
 import { useSelector } from "react-redux";
-import { api } from "../utils/api";
+import { API_BASE, api } from "../utils/api";
 import CodeEditor from "../components/CodeEditor";
 import SubmissionResult from "../components/SubmissionResult";
 import ContestProctoringOverlay from "../components/ContestProctoringOverlay";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
+import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
 
 function formatSolveCountdown(ms) {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -453,7 +457,7 @@ export default function ProblemDetail() {
 
   useEffect(() => {
     if (!urlTab) return;
-    if (["description", "testcases", "submissions"].includes(urlTab)) {
+    if (["description", "testcases", "submissions", "solution"].includes(urlTab)) {
       setActiveTab(urlTab);
     }
   }, [urlTab, id]);
@@ -466,6 +470,93 @@ export default function ProblemDetail() {
   // Editor state (lifted from CodeEditor)
   const [editorCode, setEditorCode] = useState("");
   const [editorLang, setEditorLang] = useState(71);
+
+  // Solution state
+  const [solutionLoading, setSolutionLoading] = useState(false);
+  const [solutionError, setSolutionError] = useState(null);
+  const [solutionLocked, setSolutionLocked] = useState(false);
+  const [solutionPreview, setSolutionPreview] = useState(null);
+  const [solution, setSolution] = useState(null);
+
+  function solutionLangKeyFromEditorLang(languageId) {
+    const idNum = Number(languageId);
+    if (idNum === 71) return { key: "python", label: "Python", prism: "python" };
+    if (idNum === 62) return { key: "java", label: "Java", prism: "java" };
+    if (idNum === 52) return { key: "cpp", label: "C++", prism: "cpp" };
+    return { key: "python", label: "Python", prism: "python" };
+  }
+
+  async function fetchSolution() {
+    setSolutionLoading(true);
+    setSolutionError(null);
+    try {
+      const res = await fetch(`${API_BASE}/problems/${id}/solution`, {
+        method: "GET",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+      });
+
+      const contentType = res.headers.get("content-type") || "";
+      const payload = contentType.includes("application/json")
+        ? await res.json()
+        : { message: await res.text() };
+
+      if (res.status === 403 && payload?.locked) {
+        setSolutionLocked(true);
+        setSolutionPreview(payload?.preview || null);
+        setSolution(null);
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error(payload?.message || "Failed to load solution");
+      }
+
+      setSolutionLocked(false);
+      setSolutionPreview(null);
+      setSolution(payload?.data || null);
+    } catch (e) {
+      setSolutionError(e?.message || "Failed to load solution");
+    } finally {
+      setSolutionLoading(false);
+    }
+  }
+
+  async function revealSolution() {
+    setSolutionError(null);
+    setSolutionLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/problems/${id}/solution/reveal`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+      });
+
+      const contentType = res.headers.get("content-type") || "";
+      const payload = contentType.includes("application/json")
+        ? await res.json()
+        : { message: await res.text() };
+
+      if (!res.ok) {
+        throw new Error(payload?.message || "Failed to reveal solution");
+      }
+
+      setSolutionLocked(false);
+      setSolutionPreview(null);
+      setSolution(payload?.data || null);
+    } catch (e) {
+      setSolutionError(e?.message || "Failed to reveal solution");
+    } finally {
+      setSolutionLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (activeTab !== "solution") return;
+    if (!isAuthenticated) return;
+    fetchSolution();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, id, isAuthenticated]);
 
   // Keep latest editor values available for auto-submits (timeout/fullscreen exit)
   const editorStateRef = useRef({ sourceCode: "", languageId: 71 });
@@ -1627,7 +1718,7 @@ export default function ProblemDetail() {
                 {/* Tabs / Content */}
                 <div className="bg-white rounded-2xl shadow-lg border border-gray-200 overflow-hidden">
                   <div className="flex border-b border-gray-200">
-                    {["description", "testcases", "submissions"].map((tab) => (
+                    {["description", "testcases", "submissions", "solution"].map((tab) => (
                       <button
                         key={tab}
                         onClick={() => setActiveTab(tab)}
@@ -1643,7 +1734,94 @@ export default function ProblemDetail() {
                   </div>
 
                   <div className="p-5">
-                    {activeTab === "description" ? (
+                    {activeTab === "solution" ? (
+                      <div className="space-y-4">
+                        {!isAuthenticated ? (
+                          <div className="text-sm text-gray-600">
+                            Please{" "}
+                            <Link to="/login" className="text-emerald-700 font-semibold">
+                              login
+                            </Link>{" "}
+                            to view solutions.
+                          </div>
+                        ) : solutionLoading ? (
+                          <div className="text-sm text-gray-600">Loading solution...</div>
+                        ) : (
+                          <>
+                            {solutionError ? (
+                              <div className="text-sm text-red-600">{solutionError}</div>
+                            ) : null}
+
+                            <div className="relative">
+                              <div
+                                className={
+                                  solutionLocked
+                                    ? "filter blur-sm select-none pointer-events-none"
+                                    : ""
+                                }
+                              >
+                                <div className="prose prose-sm max-w-none">
+                                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                    {solutionLocked
+                                      ? solutionPreview?.explanation || "Solution preview"
+                                      : solution?.explanation || ""}
+                                  </ReactMarkdown>
+                                </div>
+
+                                <div className="mt-4">
+                                  <div className="text-xs font-semibold text-gray-700">
+                                    Code ({solutionLangKeyFromEditorLang(editorLang).label})
+                                  </div>
+                                  <div className="mt-2 rounded-xl overflow-hidden border border-gray-200">
+                                    <SyntaxHighlighter
+                                      language={solutionLangKeyFromEditorLang(editorLang).prism}
+                                      style={vscDarkPlus}
+                                      customStyle={{ margin: 0, background: "transparent" }}
+                                      wrapLongLines={true}
+                                    >
+                                      {(() => {
+                                        const { key } = solutionLangKeyFromEditorLang(editorLang);
+                                        const codeSrc = solutionLocked
+                                          ? solutionPreview?.code?.[key]
+                                          : solution?.code?.[key];
+
+                                        const fallback = solutionLocked
+                                          ? "// Locked preview"
+                                          : solution?.code?.python ||
+                                            solution?.code?.java ||
+                                            solution?.code?.cpp ||
+                                            "";
+
+                                        return String(codeSrc || fallback || "");
+                                      })()}
+                                    </SyntaxHighlighter>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {solutionLocked ? (
+                                <div className="absolute inset-0 flex items-center justify-center">
+                                  <div className="bg-white/90 border border-gray-200 rounded-2xl p-6 shadow-lg max-w-md text-center">
+                                    <div className="text-lg font-bold text-gray-900">Locked</div>
+                                    <p className="mt-2 text-sm text-gray-700">
+                                      The solution is locked. Submit an Accepted solution to unlock, or reveal it for 50 points.
+                                    </p>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-primary mt-4"
+                                      onClick={revealSolution}
+                                      disabled={solutionLoading}
+                                    >
+                                      Reveal Solution (Consumes 50 Points)
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : null}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ) : activeTab === "description" ? (
                   <div className="prose prose-sm max-w-none">
                     <div
                       className="text-gray-700 leading-relaxed whitespace-pre-wrap"
@@ -1726,7 +1904,7 @@ export default function ProblemDetail() {
                       </div>
                     )}
                   </div>
-                    ) : (
+                    ) : activeTab === "submissions" ? (
                   <div className="space-y-4">
                     {!isAuthenticated ? (
                       <div className="text-sm text-gray-600">
@@ -1809,7 +1987,7 @@ export default function ProblemDetail() {
                       </>
                     )}
                   </div>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               </>

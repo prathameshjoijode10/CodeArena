@@ -129,7 +129,7 @@ export default function Navbar() {
     { name: "Problems", path: "/problems" },
     { name: "Contests", path: "/contests" },
     { name: "Leaderboard", path: "/leaderboard" },
-    { name: "Discussions", path: "/practice" },
+    { name: "Discuss", path: "/discuss" },
   ];
 
   const isActive = (path) => {

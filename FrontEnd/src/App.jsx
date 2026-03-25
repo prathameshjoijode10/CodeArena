@@ -50,6 +50,9 @@ import ContestDashboard from "./pages/ContestDashboard.jsx";
 import Leaderboard from "./pages/Leaderboard.jsx";
 import UploadProblems from "./pages/UploadProblems.jsx";
 import CreateContest from "./pages/CreateContest.jsx";
+import Discuss from "./pages/Discuss.jsx";
+import DiscussionDetail from "./pages/DiscussionDetail.jsx";
+import CreateDiscussion from "./pages/CreateDiscussion.jsx";
 
 function App() {
   return (
@@ -107,6 +110,31 @@ function App() {
             <div className="pt-24 text-center text-2xl">
               📚 Practice Mode Coming Soon
             </div>
+          }
+        />
+
+        <Route
+          path="/discuss"
+          element={
+            <RequireAuth>
+              <Discuss />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/discuss/new"
+          element={
+            <RequireAuth>
+              <CreateDiscussion />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/discuss/:id"
+          element={
+            <RequireAuth>
+              <DiscussionDetail />
+            </RequireAuth>
           }
         />
         <Route
